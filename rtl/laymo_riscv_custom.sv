@@ -6,7 +6,12 @@ module laymo_riscv_custom #(
     parameter int N = 128,
     parameter int MAX_M = 256,
     parameter int MAX_P = 256,
-    parameter int MAX_K = 256
+    parameter int MAX_K = 256,
+    parameter bit WEIGHT_ROM_ENABLE = 0,
+    parameter bit WEIGHT_ROM_ONLY = 0,
+    parameter bit WEIGHT_ROM_GENERATED = 0,
+    parameter int WEIGHT_ROM_DEPTH = 1,
+    parameter string WEIGHT_ROM_PREFIX = "build/weight-banks/bank"
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -36,26 +41,36 @@ module laymo_riscv_custom #(
     localparam logic [6:0] SET_C      = 7'd4;
     localparam logic [6:0] SET_EXT    = 7'd5;
     localparam logic [6:0] SET_STRIDE = 7'd6;
+    localparam logic [6:0] SET_ROM    = 7'd7;
+    localparam logic [6:0] SET_ROM_OFFSET = 7'd8;
     localparam logic [6:0] ISSUE_A    = 7'd16;
     localparam logic [6:0] ISSUE_B    = 7'd17;
     localparam logic [6:0] ISSUE_GEMM = 7'd18;
     localparam logic [6:0] ISSUE_C    = 7'd19;
+    localparam logic [6:0] ISSUE_GEMM_ROM = 7'd20;
 
     logic [31:0] m_reg, p_reg, k_reg;
     logic [31:0] a_row_reg, a_k_reg, b_k_reg, b_col_reg;
     logic [31:0] c_row_reg, c_col_reg, stride_reg;
     logic [63:0] ext_reg;
+    logic [31:0] rom_base_row_reg, rom_groups_per_k_reg;
+    logic [31:0] rom_k_offset_reg, rom_col_offset_reg;
     logic [2:0] command_opcode;
     logic command_valid, command_ready, command_busy;
     logic command_done, command_error;
     logic pending;
     logic issue_instruction;
     logic valid_encoding;
+    wire [31:0] selected_weight_k =
+        (command_opcode == LAYMO_GEMM_ROM) ? rom_k_offset_reg : b_k_reg;
+    wire [31:0] selected_weight_col =
+        (command_opcode == LAYMO_GEMM_ROM) ? rom_col_offset_reg : b_col_reg;
 
     assign issue_instruction = (inst_word[31:25] == ISSUE_A) ||
                                (inst_word[31:25] == ISSUE_B) ||
                                (inst_word[31:25] == ISSUE_GEMM) ||
-                               (inst_word[31:25] == ISSUE_C);
+                               (inst_word[31:25] == ISSUE_C) ||
+                               (inst_word[31:25] == ISSUE_GEMM_ROM);
     assign valid_encoding = (inst_word[6:0] == CUSTOM_0) &&
                             (inst_word[14:12] == 3'b000) &&
                             (inst_word[11:7] == 5'b00000);
@@ -71,19 +86,26 @@ module laymo_riscv_custom #(
             ISSUE_B: command_opcode = LAYMO_LOAD_B;
             ISSUE_GEMM: command_opcode = LAYMO_GEMM;
             ISSUE_C: command_opcode = LAYMO_STORE_C;
+            ISSUE_GEMM_ROM: command_opcode = LAYMO_GEMM_ROM;
             default: command_opcode = '0;
         endcase
     end
 
     laymo_accelerator #(.N(N), .MAX_M(MAX_M), .MAX_P(MAX_P),
-                        .MAX_K(MAX_K)) accelerator (
+                        .MAX_K(MAX_K), .WEIGHT_ROM_ENABLE(WEIGHT_ROM_ENABLE),
+                        .WEIGHT_ROM_ONLY(WEIGHT_ROM_ONLY),
+                        .WEIGHT_ROM_GENERATED(WEIGHT_ROM_GENERATED),
+                        .WEIGHT_ROM_DEPTH(WEIGHT_ROM_DEPTH),
+                        .WEIGHT_ROM_PREFIX(WEIGHT_ROM_PREFIX)) accelerator (
         .clk, .rst_n,
         .cmd_valid(command_valid), .cmd_ready(command_ready),
         .cmd_opcode(command_opcode),
         .cmd_m(m_reg), .cmd_p(p_reg), .cmd_k(k_reg),
+        .cmd_rom_base_row(rom_base_row_reg),
+        .cmd_rom_groups_per_k(rom_groups_per_k_reg),
         .cmd_ext_addr(ext_reg), .cmd_ext_stride_bytes(stride_reg),
         .cmd_a_row(a_row_reg), .cmd_a_k(a_k_reg),
-        .cmd_b_k(b_k_reg), .cmd_b_col(b_col_reg),
+        .cmd_b_k(selected_weight_k), .cmd_b_col(selected_weight_col),
         .cmd_c_row(c_row_reg), .cmd_c_col(c_col_reg),
         .cmd_busy(command_busy), .cmd_done(command_done),
         .cmd_error(command_error),
@@ -104,6 +126,10 @@ module laymo_riscv_custom #(
             c_col_reg <= '0;
             ext_reg <= '0;
             stride_reg <= '0;
+            rom_base_row_reg <= '0;
+            rom_groups_per_k_reg <= '0;
+            rom_k_offset_reg <= '0;
+            rom_col_offset_reg <= '0;
             pending <= 1'b0;
             inst_done <= 1'b0;
             inst_error <= 1'b0;
@@ -136,8 +162,12 @@ module laymo_riscv_custom #(
                             inst_done <= 1'b1;
                         end
                         SET_B: begin
-                            b_k_reg <= rs1_value;
-                            b_col_reg <= rs2_value;
+                            if (WEIGHT_ROM_ONLY)
+                                inst_error <= 1'b1;
+                            else begin
+                                b_k_reg <= rs1_value;
+                                b_col_reg <= rs2_value;
+                            end
                             inst_done <= 1'b1;
                         end
                         SET_C: begin
@@ -153,7 +183,19 @@ module laymo_riscv_custom #(
                             stride_reg <= rs1_value;
                             inst_done <= 1'b1;
                         end
-                        ISSUE_A, ISSUE_B, ISSUE_GEMM, ISSUE_C:
+                        SET_ROM: begin
+                            rom_base_row_reg <= rs1_value;
+                            rom_groups_per_k_reg <= rs2_value;
+                            rom_k_offset_reg <= '0;
+                            rom_col_offset_reg <= '0;
+                            inst_done <= 1'b1;
+                        end
+                        SET_ROM_OFFSET: begin
+                            rom_k_offset_reg <= rs1_value;
+                            rom_col_offset_reg <= rs2_value;
+                            inst_done <= 1'b1;
+                        end
+                        ISSUE_A, ISSUE_B, ISSUE_GEMM, ISSUE_C, ISSUE_GEMM_ROM:
                             pending <= 1'b1;
                         default: begin
                             inst_done <= 1'b1;

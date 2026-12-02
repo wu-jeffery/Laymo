@@ -15,13 +15,19 @@ module tb_systolic_array #(
     logic signed [31:0] b_in [N];
     logic b_valid [N];
     logic signed [63:0] read_row_data [N];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [63:0] unused_snapshot_row_data [N];
+    /* verilator lint_on UNUSEDSIGNAL */
 
     logic signed [31:0] matrix_a [N][K];
     logic signed [31:0] matrix_b [K][N];
     logic signed [63:0] expected [N][N];
     int checks = 0;
 
-    systolic_array #(.N(N)) dut (.*);
+    systolic_array #(.N(N)) dut (
+        .*, .snapshot(1'b0), .snapshot_drain(1'b0),
+        .snapshot_row_data(unused_snapshot_row_data)
+    );
     always #5 clk = ~clk;
 
     task automatic check_matrix(input int case_number);
@@ -60,18 +66,23 @@ module tb_systolic_array #(
 
         for (int r = 0; r < N; r++) begin
             for (int k = 0; k < K; k++)
-                matrix_a[r][k] = (case_number == 0) ? 32'(r * K + k + 1) : $urandom;
+                matrix_a[r][k] = (case_number == 0) ?
+                    32'((((r * 7 + k * 3) % 17) - 8) * 65536) :
+                    ($signed($urandom) >>> 12);
         end
         for (int k = 0; k < K; k++) begin
             for (int c = 0; c < N; c++)
-                matrix_b[k][c] = (case_number == 0) ? 32'((k + 1) * (c + 1)) : $urandom;
+                matrix_b[k][c] = (case_number == 0) ?
+                    32'((((k * 11 + c * 5) % 19) - 9) * 65536) :
+                    ($signed($urandom) >>> 12);
         end
 
         for (int r = 0; r < N; r++) begin
             for (int c = 0; c < N; c++) begin
                 expected[r][c] = '0;
                 for (int k = 0; k < K; k++)
-                    expected[r][c] += longint'(matrix_a[r][k]) * longint'(matrix_b[k][c]);
+                    expected[r][c] += (longint'(matrix_a[r][k]) *
+                                       longint'(matrix_b[k][c])) >>> 16;
             end
         end
 

@@ -2,6 +2,7 @@
 #include "verilated.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -11,8 +12,15 @@
 // sends the same custom-0 instruction words that RV32 software would emit.
 class Bench {
 public:
+    struct Stat {
+        uint64_t count = 0;
+        uint64_t cycles = 0;
+        uint64_t nanoseconds = 0;
+    };
+
     Vlaymo_riscv_custom dut;
     std::array<uint64_t, 512> memory{};
+    std::array<Stat, 20> stats{};
     uint64_t cycles = 0;
 
     void tick() {
@@ -58,6 +66,8 @@ public:
 
     void instruction(uint32_t funct7, uint32_t rs1, uint32_t rs2,
                      bool expect_error = false) {
+        const auto start_time = std::chrono::steady_clock::now();
+        const uint64_t start_cycles = cycles;
         // R type: funct7 | rs2=x2 | rs1=x1 | funct3=0 | rd=x0 | custom-0.
         dut.inst_word = (funct7 << 25) | (2u << 20) | (1u << 15) | 0x0bu;
         dut.rs1_value = rs1;
@@ -74,6 +84,14 @@ public:
             if (dut.inst_done) {
                 if (static_cast<bool>(dut.inst_error) != expect_error)
                     throw std::runtime_error("unexpected instruction error");
+                if (!expect_error && funct7 < stats.size()) {
+                    auto& stat = stats[funct7];
+                    ++stat.count;
+                    stat.cycles += cycles - start_cycles;
+                    stat.nanoseconds += static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - start_time).count());
+                }
                 return;
             }
             tick();
@@ -81,13 +99,35 @@ public:
         throw std::runtime_error("instruction timed out");
     }
 
+    void report_benchmarks() const {
+        constexpr std::array<const char*, 20> names = {
+            "SET_MP", "SET_K", "SET_A", "SET_B", "SET_C", "SET_EXT",
+            "SET_STRIDE", nullptr, nullptr, nullptr, nullptr, nullptr,
+            nullptr, nullptr, nullptr, nullptr, "LOAD_A", "LOAD_B",
+            "GEMM", "STORE_C"
+        };
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto& stat = stats[i];
+            if (names[i] && stat.count)
+                std::cout << "BENCH op=" << names[i] << " count=" << stat.count
+                          << " total_cycles=" << stat.cycles
+                          << " avg_cycles=" << double(stat.cycles) / stat.count
+                          << " total_us=" << double(stat.nanoseconds) / 1000.0
+                          << '\n';
+        }
+    }
+
 private:
     bool response_valid_ = false;
     uint32_t response_data_ = 0;
 };
 
-static int32_t make_a(int row, int k) { return row * 3 - k - 4; }
-static int32_t make_b(int k, int col) { return k * 2 + col - 3; }
+static int32_t make_a(int row, int k) {
+    return (row * 3 - k - 4) * 65536 + 32768;
+}
+static int32_t make_b(int k, int col) {
+    return (k * 2 + col - 3) * 65536 - 16384;
+}
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
@@ -107,8 +147,8 @@ int main(int argc, char** argv) {
 
         bench.instruction(0, rows, cols);       // SET_MP
         bench.instruction(1, inner, 0);         // SET_K
-        bench.instruction(2, 2, 1);             // SET_A: A[2][1]
-        bench.instruction(3, 2, 3);             // SET_B: B[2][3]
+        bench.instruction(2, 4, 1);             // SET_A: A[4][1]
+        bench.instruction(3, 2, 4);             // SET_B: B[2][4]
         bench.instruction(4, 1, 4);             // SET_C: C[1][4]
         bench.instruction(5, a_word * 8, 0);    // SET_EXT A
         bench.instruction(6, 64, 0);            // SET_STRIDE A
@@ -125,8 +165,8 @@ int main(int argc, char** argv) {
             for (int c = 0; c < cols; ++c) {
                 int64_t expected = 0;
                 for (int k = 0; k < inner; ++k)
-                    expected += static_cast<int64_t>(make_a(r, k)) *
-                                static_cast<int64_t>(make_b(k, c));
+                    expected += (static_cast<int64_t>(make_a(r, k)) *
+                                 static_cast<int64_t>(make_b(k, c))) >> 16;
                 const auto got = static_cast<int64_t>(
                     bench.memory[c_word + r * 5 + c]);
                 if (got != expected)
@@ -145,6 +185,7 @@ int main(int argc, char** argv) {
         bench.instruction(0, rows, cols);
         bench.instruction(1, 9, 0);
         bench.instruction(16, 0, 0, true);
+        bench.report_benchmarks();
         std::cout << "PASS C++ custom-instruction RTL test: " << rows * cols
                   << " outputs, M/P/K capacity errors checked, cycles="
                   << bench.cycles << '\n';

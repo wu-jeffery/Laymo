@@ -14,12 +14,16 @@ module skew_buffer #(
     output logic signed [31:0] out_data,
     output logic               out_valid
 );
+    // Keep the declared unpacked range legal while the zero-delay generate
+    // branch is being elaborated by tools that inspect inactive branches.
+    localparam int SAFE_DELAY = (DELAY > 0) ? DELAY : 1;
+
     if (DELAY == 0) begin : bypass
         assign out_data = in_data;
         assign out_valid = in_valid && rst_n && !clear;
     end else begin : delayed
-        logic signed [31:0] data_pipe [DELAY];
-        logic valid_pipe [DELAY];
+        logic signed [31:0] data_pipe [0:SAFE_DELAY-1];
+        logic valid_pipe [0:SAFE_DELAY-1];
 
         // Data needs no reset because invalid entries are never consumed.
         always_ff @(posedge clk) begin
@@ -36,7 +40,7 @@ module skew_buffer #(
             end
         end
 
-        assign out_data = data_pipe[DELAY-1];
-        assign out_valid = valid_pipe[DELAY-1];
+        assign out_data = data_pipe[SAFE_DELAY-1];
+        assign out_valid = valid_pipe[SAFE_DELAY-1];
     end
 endmodule

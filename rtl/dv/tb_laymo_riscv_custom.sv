@@ -75,17 +75,17 @@ module tb_laymo_riscv_custom;
         rs2_value = '0;
         for (int i = 0; i < 64; i++)
             memory[i] = '0;
-        memory[4] = 3;
-        memory[8] = -2;
+        memory[4] = 64'sd98304;  // 1.5 in Q16.16
+        memory[8] = -64'sd32768; // -0.5 in Q16.16
         repeat (3) @(posedge clk);
         @(negedge clk);
         rst_n = 1'b1;
 
         instruction(7'd0, 1, 1, 1'b0);   // M=1, P=1
         instruction(7'd1, 1, 0, 1'b0);   // K=1
-        instruction(7'd2, 1, 1, 1'b0);   // A scratchpad base
-        instruction(7'd3, 1, 1, 1'b0);   // B scratchpad base
-        instruction(7'd4, 2, 2, 1'b0);   // C scratchpad base
+        instruction(7'd2, 0, 1, 1'b0);   // A scratchpad base
+        instruction(7'd3, 1, 0, 1'b0);   // B scratchpad base
+        instruction(7'd4, 2, 0, 1'b0);   // C scratchpad base
         instruction(7'd5, 32, 0, 1'b0);  // A external byte address
         instruction(7'd6, 0, 0, 1'b0);   // packed rows
         instruction(7'd16, 0, 0, 1'b0);  // LOAD A
@@ -94,8 +94,8 @@ module tb_laymo_riscv_custom;
         instruction(7'd18, 0, 0, 1'b0);  // GEMM
         instruction(7'd5, 96, 0, 1'b0);  // C external byte address
         instruction(7'd19, 0, 0, 1'b0);  // STORE C
-        if (memory[12] !== -6)
-            $fatal(1, "instruction sequence produced %0d, expected -6",
+        if (memory[12] !== -64'sd49152)
+            $fatal(1, "instruction sequence produced %0d, expected -0.75 Q16.16",
                    memory[12]);
         instruction(7'd127, 0, 0, 1'b1); // unsupported function
         $display("PASS RISC-V custom-0 instruction sequence");

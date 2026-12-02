@@ -19,19 +19,25 @@ GEMM, and store finish only when their full operation completes.
 | 0 | `laymo_set_mp(m,p)` | `M` | `P` | Set output dimensions `M×P`. |
 | 1 | `laymo_set_k(k)` | `K` | ignored | Set reduction dimension. |
 | 2 | `laymo_set_a(row,k)` | A row | A K coordinate | Set A **scratchpad** base. |
-| 3 | `laymo_set_b(k,col)` | B K coordinate | B column | Set B scratchpad base. |
+| 3 | `laymo_set_b(k,col)` | B K coordinate | B column | Set B scratchpad base in legacy builds; rejected by the ROM-only build. |
 | 4 | `laymo_set_c(row,col)` | C row | C column | Set C scratchpad base. |
 | 5 | `laymo_set_ext(addr)` | address bits 31:0 | address bits 63:32 | Set **external-memory** byte address. |
 | 6 | `laymo_set_stride(bytes)` | row stride in bytes | ignored | Set external row spacing; zero means packed. |
+| 7 | `laymo_set_rom(base_row,groups_per_k)` | bank row base | bank groups per K | Select a generated weight-ROM layer. |
+| 8 | `laymo_set_rom_offset(k,col)` | K offset | column offset | Select a tile within the ROM layer; `SET_ROM` resets both offsets to zero. |
 | 16 | `laymo_load_a()` | ignored | ignored | Copy `M×K` elements from external memory into A scratchpad. |
 | 17 | `laymo_load_b()` | ignored | ignored | Copy `K×P` elements into B scratchpad. |
 | 18 | `laymo_gemm()` | ignored | ignored | Compute `C[M,P] = A[M,K] × B[K,P]` at the saved scratchpad bases. |
 | 19 | `laymo_store_c()` | ignored | ignored | Copy `M×P` results from C scratchpad to external memory. |
+| 20 | `laymo_gemm_rom()` | ignored | ignored | Compute GEMM with B vectors streamed from the banked weight ROM. |
 
 The `SET_*` values persist until changed or reset. Each operation captures the
 settings it needs when issued. `GEMM` does not use the external address or
 stride. A load does not check whether other operands are present; software
 must load them before GEMM unless it is reusing data already in scratchpad.
+`GEMM_ROM` uses A scratchpad and the selected ROM layer, so it does not need
+`LOAD_B`. See [banked weight ROM](banked-weight-rom.md) for generated layer
+addresses and the fixed-hardware build flow.
 
 ## Typical program sequence
 
@@ -70,15 +76,21 @@ and external destination before storing if needed.
   and C scratchpad regions**. They are not external pointers. The configured
   `MAX_M`, `MAX_P`, and `MAX_K` hardware parameters bound these coordinates;
   software must know the values used for its target build.
+- GEMM requires the local A row, B column and C column origins to be multiples of the array width (128 by default). A misaligned GEMM returns a command error. DMA can still address individual banks. Matrix dimensions and partial tiles need no padding.
 - `SET_EXT` names a byte address on Laymo's external-memory port. That address
   and a nonzero row stride must be multiples of 8. A zero stride means packed
   rows: `8*K` bytes for A and `8*P` bytes for B or C. For ordinary matrices,
   use a stride at least as large as the packed row size.
 - Every A or B input occupies an 8-byte external slot. Laymo uses the low
-  signed 32 bits and ignores the upper 32 bits. Each C result is a signed
-  64-bit value written to an 8-byte slot. The current transfer engine issues
+  signed 32 bits as a Q16.16 value and ignores the upper 32 bits. Each C
+  result is a signed 64-bit Q16.16 value written to an 8-byte slot. To decode
+  either value, divide its signed raw integer by 65536. Each MAC shifts its
+  signed 64-bit product right by 16 before accumulation, rounding negative
+  fractional products down. The current transfer engine issues
   one memory request per element; one `LOAD` instruction still covers the
   whole specified matrix.
+  For example, `1.5` is raw `0x00018000`, `-0.5` is raw `0xffff8000`,
+  and their product is raw `-49152`, representing `-0.75`.
 - Invalid encodings, out-of-range scratchpad regions, and misaligned external
   addresses or strides report `inst_error`. The C helpers return `void`, so
   the CPU integration must turn that signal into a visible fault or status.
@@ -108,6 +120,8 @@ CPU and external-memory model. The C++ driver constructs actual RV32
 `MAX_P=10`, and `MAX_K=8`
 so it runs quickly. It exercises the hardware interface in simulation; it
 does not execute instructions on a physical RV32 CPU or FPGA.
+The C++ test also prints per-instruction cycle counts and host runtimes for
+`SET_*`, `LOAD_A`, `LOAD_B`, `GEMM`, and `STORE_C`.
 
 The implementation is in [`rtl/laymo_riscv_custom.sv`](../rtl/laymo_riscv_custom.sv)
 and [`rtl/laymo_accelerator.sv`](../rtl/laymo_accelerator.sv). The tested

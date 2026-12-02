@@ -12,18 +12,21 @@ module tb_gemm_engine #(
     localparam int REF_M = 131;
     localparam int REF_P = 130;
     localparam int REF_K = 129;
-    localparam int P_BLOCKS = (MAX_P + N - 1) / N;
 
     logic clk;
     logic rst_n = 1'b0;
     logic start = 1'b0;
     logic [31:0] m = '0, p = '0, k = '0;
+    logic use_weight_rom = 1'b0;
+    logic [31:0] rom_base_row = '0, rom_groups_per_k = '0;
     logic [31:0] a_row_base = '0, a_k_base = '0;
     logic [31:0] b_k_base = '0, b_col_base = '0;
     logic [31:0] c_row_base = '0, c_col_base = '0;
     logic busy, done;
     logic read_stall, write_stall, stalls_enabled = 1'b0;
+    logic harsh_write_stalls = 1'b0;
     logic [31:0] cycle_count;
+    logic [31:0] overlap_cycle_count;
     logic host_a_we = 1'b0, host_b_we = 1'b0;
     logic [31:0] host_a_row = '0, host_a_k = '0;
     logic host_a_vec_we = 1'b0;
@@ -45,26 +48,32 @@ module tb_gemm_engine #(
 
     always #5 clk = ~clk;
     always_ff @(posedge clk) begin
-        if (!rst_n)
+        if (!rst_n) begin
             cycle_count <= '0;
-        else
+            overlap_cycle_count <= '0;
+        end else begin
             cycle_count <= cycle_count + 1;
+            if (dut.read_rsp_valid && dut.buffer_in_valid)
+                overlap_cycle_count <= overlap_cycle_count + 1;
+        end
     end
     assign read_stall = stalls_enabled && ((cycle_count % 7) == 2);
-    assign write_stall = stalls_enabled && ((cycle_count % 5) < 2);
+    assign write_stall = stalls_enabled &&
+        (harsh_write_stalls ? ((cycle_count % 31) < 26) :
+                             ((cycle_count % 5) < 2));
 
     gemm_engine #(.N(N), .MAX_M(MAX_M), .MAX_P(MAX_P), .MAX_K(MAX_K)) dut (.*);
 
     function automatic logic signed [31:0] make_a(
         input int row, input int kk, input int case_number
     );
-        return 32'(((row * 7 + kk * 3 + case_number) % 17) - 8);
+        return 32'((((row * 7 + kk * 3 + case_number) % 17) - 8) * 65536);
     endfunction
 
     function automatic logic signed [31:0] make_b(
         input int kk, input int col, input int case_number
     );
-        return 32'(((kk * 11 + col * 5 + case_number * 2) % 19) - 9);
+        return 32'((((kk * 11 + col * 5 + case_number * 2) % 19) - 9) * 65536);
     endfunction
 
     // Dense operands with a cheap independent result formula for large cases.
@@ -95,6 +104,7 @@ module tb_gemm_engine #(
         bit finished;
         logic [31:0] preload_cycle_start, preload_cycle_end;
         logic [31:0] gemm_cycle_start, gemm_cycle_end;
+        logic [31:0] overlap_start, overlap_end;
         longint unsigned preload_wall_start, preload_wall_end;
         longint unsigned reference_wall_end, gemm_wall_start, gemm_wall_end;
         longint unsigned check_wall_end;
@@ -135,8 +145,8 @@ module tb_gemm_engine #(
             for (int c = 0; c < cols; c++) begin
                 expected[r][c] = '0;
                 for (int kk = 0; kk < inner; kk++)
-                    expected[r][c] += longint'(a_gold[r][kk]) *
-                                      longint'(b_gold[kk][c]);
+                    expected[r][c] += (longint'(a_gold[r][kk]) *
+                                       longint'(b_gold[kk][c])) >>> 16;
             end
         end
         reference_wall_end = wall_clock_ns();
@@ -148,6 +158,7 @@ module tb_gemm_engine #(
         stalls_enabled = add_stalls;
         start = 1'b1;
         gemm_cycle_start = cycle_count;
+        overlap_start = overlap_cycle_count;
         gemm_wall_start = wall_clock_ns();
         @(negedge clk);
         start = 1'b0;
@@ -169,6 +180,9 @@ module tb_gemm_engine #(
         if (busy)
             $fatal(1, "case %0d done asserted while busy", case_number);
         gemm_cycle_end = cycle_count;
+        overlap_end = overlap_cycle_count;
+        if (case_number == 8 && overlap_end == overlap_start)
+            $fatal(1, "snapshot write-stall case never overlapped tile reads");
         gemm_wall_end = wall_clock_ns();
 
         for (int r = 0; r < rows; r++) begin
@@ -186,10 +200,11 @@ module tb_gemm_engine #(
         mac_per_cycle = ($itor(rows) * cols * inner) /
                         $itor(gemm_cycle_end - gemm_cycle_start);
         utilization_pct = 100.0 * mac_per_cycle / (N * N);
-        $display("PERF case=%0d load=scalar stalls=%0d N=%0d M=%0d P=%0d K=%0d preload_cycles=%0d gemm_cycles=%0d case_ms=%0.3f preload_ms=%0.3f reference_ms=%0.3f gemm_ms=%0.3f check_ms=%0.3f mac_per_cycle=%0.3f utilization_pct=%0.3f",
+        $display("PERF case=%0d load=scalar stalls=%0d N=%0d M=%0d P=%0d K=%0d preload_cycles=%0d gemm_cycles=%0d overlap_cycles=%0d case_ms=%0.3f preload_ms=%0.3f reference_ms=%0.3f gemm_ms=%0.3f check_ms=%0.3f mac_per_cycle=%0.3f utilization_pct=%0.3f",
                  case_number, add_stalls, N, rows, cols, inner,
                  preload_cycle_end - preload_cycle_start,
                  gemm_cycle_end - gemm_cycle_start,
+                 overlap_end - overlap_start,
                  (check_wall_end - preload_wall_start) / 1.0e6,
                  (preload_wall_end - preload_wall_start) / 1.0e6,
                  (reference_wall_end - preload_wall_end) / 1.0e6,
@@ -212,6 +227,7 @@ module tb_gemm_engine #(
         bit finished;
         logic [31:0] preload_cycle_start, preload_cycle_end;
         logic [31:0] gemm_cycle_start, gemm_cycle_end;
+        logic [31:0] overlap_start, overlap_end;
         longint unsigned preload_wall_start, preload_wall_end;
         longint unsigned reference_wall_end, gemm_wall_start, gemm_wall_end;
         longint unsigned check_wall_end;
@@ -240,9 +256,11 @@ module tb_gemm_engine #(
                     32'(((block + 1) * N <= cols) ? N : cols - block * N) : '0;
                 for (int lane = 0; lane < N; lane++) begin
                     host_a_vec_data[lane] = ((block * N + lane) < rows) ?
-                        32'(f(block * N + lane) * g(kk) + h(block * N + lane)) : '0;
+                        32'((f(block * N + lane) * g(kk) + h(block * N + lane)) *
+                            65536) : '0;
                     host_b_vec_data[lane] = ((block * N + lane) < cols) ?
-                        32'(g(kk) * u(block * N + lane) + v(block * N + lane)) : '0;
+                        32'((g(kk) * u(block * N + lane) + v(block * N + lane)) *
+                            65536) : '0;
                 end
             end
         end
@@ -267,6 +285,7 @@ module tb_gemm_engine #(
         stalls_enabled = add_stalls;
         start = 1'b1;
         gemm_cycle_start = cycle_count;
+        overlap_start = overlap_cycle_count;
         gemm_wall_start = wall_clock_ns();
         @(negedge clk);
         start = 1'b0;
@@ -288,22 +307,24 @@ module tb_gemm_engine #(
         if (busy)
             $fatal(1, "case %0d done asserted while busy", case_number);
         gemm_cycle_end = cycle_count;
+        overlap_end = overlap_cycle_count;
         gemm_wall_end = wall_clock_ns();
 
-        // Small cases cover the host read port. Read banks directly here so
-        // million-element checking adds no clock cycles to the measurement.
+        // Check C through the public host read port after measuring compute.
+        // This check does not change the measured GEMM cycle count.
         for (int row = 0; row < rows; row++) begin
             for (int col = 0; col < cols; col++) begin
                 expected_value = longint'(f(row)) * longint'(u(col)) * sum_g2
                     + (longint'(f(row)) * longint'(v(col))
                     + longint'(h(row)) * longint'(u(col))) * sum_g
                     + longint'(h(row)) * longint'(v(col)) * inner;
-                if (dut.scratchpad.c_bank[col % N]
-                        [row * P_BLOCKS + col / N] !== expected_value)
+                expected_value *= 65536;
+                host_c_row = 32'(row);
+                host_c_col = 32'(col);
+                #1;
+                if (host_c_data !== expected_value)
                     $fatal(1, "case %0d C[%0d][%0d]: expected %0d, got %0d",
-                           case_number, row, col, expected_value,
-                           dut.scratchpad.c_bank[col % N]
-                               [row * P_BLOCKS + col / N]);
+                           case_number, row, col, expected_value, host_c_data);
                 checks++;
             end
         end
@@ -318,10 +339,11 @@ module tb_gemm_engine #(
         mac_per_cycle = ($itor(rows) * cols * inner) /
                         $itor(gemm_cycle_end - gemm_cycle_start);
         utilization_pct = 100.0 * mac_per_cycle / (N * N);
-        $display("PERF case=%0d load=vector stalls=%0d N=%0d M=%0d P=%0d K=%0d preload_cycles=%0d gemm_cycles=%0d case_ms=%0.3f preload_ms=%0.3f reference_ms=%0.3f gemm_ms=%0.3f check_ms=%0.3f mac_per_cycle=%0.3f utilization_pct=%0.3f",
+        $display("PERF case=%0d load=vector stalls=%0d N=%0d M=%0d P=%0d K=%0d preload_cycles=%0d gemm_cycles=%0d overlap_cycles=%0d case_ms=%0.3f preload_ms=%0.3f reference_ms=%0.3f gemm_ms=%0.3f check_ms=%0.3f mac_per_cycle=%0.3f utilization_pct=%0.3f",
                  case_number, add_stalls, N, rows, cols, inner,
                  preload_cycle_end - preload_cycle_start,
                  gemm_cycle_end - gemm_cycle_start,
+                 overlap_end - overlap_start,
                  (check_wall_end - preload_wall_start) / 1.0e6,
                  (preload_wall_end - preload_wall_start) / 1.0e6,
                  (reference_wall_end - preload_wall_end) / 1.0e6,
@@ -359,6 +381,9 @@ module tb_gemm_engine #(
             run_case(5, 128, 128, 9, 1'b0);
             run_case(6, 130, 129, 1, 1'b1);
             run_case(7, 9, 2, 9, 1'b1);
+            harsh_write_stalls = 1'b1;
+            run_case(8, 9, 9, 1, 1'b1);
+            harsh_write_stalls = 1'b0;
         end
         $display("PASS: %0d tiled GEMM output checks", checks);
         $finish;

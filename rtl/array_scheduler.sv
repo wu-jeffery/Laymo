@@ -2,7 +2,8 @@
 
 // Accepts paired A/B vectors for one C tile and skews each array edge lane.
 module array_scheduler #(
-    parameter int N = 128
+    parameter int N = 128,
+    parameter int MAC_EXTRA_CYCLES = 0
 ) (
     input  logic               clk,
     input  logic               rst_n,
@@ -21,7 +22,7 @@ module array_scheduler #(
     output logic signed [31:0] b_in [N],
     output logic               b_valid [N]
 );
-    localparam int LATENCY_BITS = (N > 1) ? $clog2(2 * N) : 1;
+    localparam int LATENCY_BITS = (2*N + MAC_EXTRA_CYCLES > 2) ? $clog2(2 * N + MAC_EXTRA_CYCLES) : 1;
     logic feeding;
     logic [31:0] next_k;
     logic [LATENCY_BITS-1:0] remaining_latency;
@@ -48,7 +49,7 @@ module array_scheduler #(
             completion_pending <= 1'b0;
         end else begin
             if (feed_done) begin
-                remaining_latency <= LATENCY_BITS'(tile_rows + tile_cols - 2);
+                remaining_latency <= LATENCY_BITS'(tile_rows + tile_cols - 2 + MAC_EXTRA_CYCLES);
                 completion_pending <= 1'b1;
             end else if (completion_pending) begin
                 if (remaining_latency != 0)

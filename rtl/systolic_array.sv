@@ -5,17 +5,24 @@
 // cell per clock. The caller skews A row r by r cycles and B column c by c
 // cycles so matching A[r][k] and B[k][c] meet at PE(r,c).
 module systolic_array #(
-    parameter int N = 128
+    parameter int N = 128,
+    parameter bit ENABLE_SNAPSHOT = 1'b0,
+    parameter bit PIPELINED_MAC = 0
 ) (
     input  logic               clk,
     input  logic               rst_n,
     input  logic               clear,
     input  logic               drain,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic               snapshot,
+    input  logic               snapshot_drain,
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic signed [31:0] a_in [N],
     input  logic               a_valid [N],
     input  logic signed [31:0] b_in [N],
     input  logic               b_valid [N],
-    output logic signed [63:0] read_row_data [N]
+    output logic signed [63:0] read_row_data [N],
+    output logic signed [63:0] snapshot_row_data [N]
 );
     logic signed [63:0] accumulators [N][N];
     logic signed [31:0] a_pipe [N][N+1];
@@ -56,7 +63,7 @@ module systolic_array #(
                 end
             end
 
-            mac u_mac (
+            mac #(.PIPELINED(PIPELINED_MAC)) u_mac (
                 .clk,
                 .rst_n,
                 .clear,
@@ -67,6 +74,39 @@ module systolic_array #(
                 .b(b_pipe[r][c]),
                 .acc(accumulators[r][c])
             );
+
+        end
+    end
+
+    if (ENABLE_SNAPSHOT) begin : shadow_results
+        logic signed [63:0] snapshot_bank [N][N];
+        for (genvar c = 0; c < N; c++) begin : snapshot_columns
+            assign snapshot_row_data[c] = snapshot_bank[0][c];
+        end
+        for (genvar r = 0; r < N; r++) begin : snapshot_rows
+            for (genvar c = 0; c < N; c++) begin : snapshot_columns
+                // The shadow bank shifts one accepted output row per clock
+                // while the live PEs compute the next tile.
+                if (r == N-1) begin : last_row
+                    always_ff @(posedge clk) begin
+                        if (snapshot)
+                            snapshot_bank[r][c] <= accumulators[r][c];
+                        else if (snapshot_drain)
+                            snapshot_bank[r][c] <= '0;
+                    end
+                end else begin : earlier_row
+                    always_ff @(posedge clk) begin
+                        if (snapshot)
+                            snapshot_bank[r][c] <= accumulators[r][c];
+                        else if (snapshot_drain)
+                            snapshot_bank[r][c] <= snapshot_bank[r+1][c];
+                    end
+                end
+            end
+        end
+    end else begin : no_shadow_results
+        for (genvar c = 0; c < N; c++) begin : snapshot_columns
+            assign snapshot_row_data[c] = '0;
         end
     end
 endmodule

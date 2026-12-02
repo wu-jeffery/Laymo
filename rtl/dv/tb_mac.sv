@@ -36,7 +36,7 @@ module tb_mac;
         if (clr)
             expected = '0;
         else if (en)
-            expected = expected + (longint'(lhs) * longint'(rhs));
+            expected = expected + ((longint'(lhs) * longint'(rhs)) >>> 16);
         @(posedge clk);
         #1;
         check_acc();
@@ -49,12 +49,14 @@ module tb_mac;
         check_acc();
         rst_n = 1'b1;
 
-        step(1, 0, 3, 4);
-        step(1, 0, -2, 7);
+        step(1, 0, 32'sd3 <<< 16, 32'sd4 <<< 16);
+        step(1, 0, -(32'sd2 <<< 16), 32'sd7 <<< 16);
+        step(1, 0, 32'sd98304, -32'sd32768); // 1.5 * -0.5 = -0.75
+        step(1, 0, -32'sd1, 32'sd1); // -1/65536^2 rounds down to -1 raw
         step(0, 0, 32'sh7fffffff, 32'sh7fffffff);
         step(1, 1, 99, 99); // clear wins over enable
         step(1, 0, 32'sh80000000, 32'sh80000000);
-        step(1, 0, 32'sh80000000, 32'sh80000000); // 64-bit wrap
+        step(1, 0, 32'sh80000000, 32'sh80000000);
 
         @(negedge clk);
         rst_n = 1'b0;
@@ -80,7 +82,7 @@ module tb_mac;
         for (int i = 0; i < 1000; i++)
             step(1'($urandom % 4 != 0), 1'(i % 137 == 0), $urandom, $urandom);
 
-        $display("PASS: %0d INT32 MAC checks", checks);
+        $display("PASS: %0d Q16.16 MAC checks", checks);
         $finish;
     end
 endmodule

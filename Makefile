@@ -1,19 +1,47 @@
 VERILATOR ?= verilator
+WEIGHT_CHECKPOINT ?= $(HOME)/Downloads/pointpillar_7728.pth
+WEIGHT_ROM_DIR ?= build/weight-banks
+ROM_BANKS ?= 128
+WEIGHT_PYTHON ?= uv run --no-project --with torch --with numpy python
 
 GEMM_RTL = rtl/mac.sv rtl/systolic_array.sv rtl/skew_buffer.sv \
 	rtl/array_scheduler.sv rtl/output_row_buffer.sv rtl/gemm_controller.sv \
-	rtl/gemm_scratchpad.sv rtl/gemm_engine.sv
+	rtl/gemm_scratchpad_bank.sv rtl/gemm_scratchpad.sv \
+	rtl/banked_weight_rom.sv rtl/gemm_engine.sv
 GEMM_TIMER = $(abspath rtl/dv/wall_clock.cpp)
 
-.PHONY: test test-int32 test-array test-array-small test-fp32 test-gemm-small test-gemm-128 test-gemm-1000 test-gemm-tall test-command test-riscv-custom test-riscv-cpp
-test: test-int32 test-array-small test-fp32 test-gemm-small test-command test-riscv-custom test-riscv-cpp
+.PHONY: test test-int32 test-array test-array-small test-fp32 test-gemm-small test-gemm-128 test-gemm-1000 test-gemm-tall test-command test-riscv-custom test-riscv-cpp test-weight-rom test-banked-rom test-checkpoint-rom export-weight-rom verify-weight-rom lint-weight-rom
+test: test-int32 test-weight-rom test-banked-rom test-array-small test-fp32 test-gemm-small test-command test-riscv-custom test-riscv-cpp
 
 test-int32:
 	$(VERILATOR) --binary --timing --Wall --top-module tb_mac --Mdir build/int32 -o tb_mac rtl/mac.sv rtl/dv/tb_mac.sv
 	./build/int32/tb_mac
 
+test-weight-rom:
+	$(VERILATOR) --binary --timing --Wall --top-module tb_weight_rom --Mdir build/weight-rom -o tb_weight_rom rtl/weight_rom.sv rtl/dv/tb_weight_rom.sv
+	./build/weight-rom/tb_weight_rom
+
+test-banked-rom:
+	$(VERILATOR) --binary --timing --Wall -j 4 --top-module tb_banked_weight_rom --Mdir build/banked-rom -o tb_banked_weight_rom rtl/laymo_command_pkg.sv $(GEMM_RTL) rtl/laymo_accelerator.sv rtl/laymo_riscv_custom.sv rtl/dv/tb_banked_weight_rom.sv
+	./build/banked-rom/tb_banked_weight_rom
+
+export-weight-rom:
+	$(WEIGHT_PYTHON) tools/export_banked_weight_rom.py "$(WEIGHT_CHECKPOINT)" "$(WEIGHT_ROM_DIR)" --banks $(ROM_BANKS)
+
+verify-weight-rom: export-weight-rom
+	$(WEIGHT_PYTHON) tools/verify_banked_weight_rom.py "$(WEIGHT_CHECKPOINT)" "$(WEIGHT_ROM_DIR)"
+
+test-checkpoint-rom:
+	$(WEIGHT_PYTHON) tools/export_banked_weight_rom.py "$(WEIGHT_CHECKPOINT)" build/checkpoint-rom --banks 4 --tensor vfe.pfn_layers.0.linear.weight
+	$(WEIGHT_PYTHON) tools/verify_banked_weight_rom.py "$(WEIGHT_CHECKPOINT)" build/checkpoint-rom --expected-layer vfe.pfn_layers.0.linear.weight --expected-output build/checkpoint-rom/expected.mem
+	$(VERILATOR) --binary --timing --Wall -j 4 --top-module tb_checkpoint_weight_rom -Ibuild/checkpoint-rom --Mdir build/checkpoint-rom-sim -o tb_checkpoint_weight_rom rtl/laymo_command_pkg.sv $(GEMM_RTL) build/checkpoint-rom/laymo_weight_rom_image.sv rtl/laymo_accelerator.sv rtl/laymo_riscv_custom.sv rtl/laymo_riscv_custom_rom.sv rtl/dv/tb_checkpoint_weight_rom.sv
+	./build/checkpoint-rom-sim/tb_checkpoint_weight_rom
+
+lint-weight-rom: export-weight-rom
+	$(VERILATOR) --lint-only --Wall --top-module laymo_riscv_custom_rom -I$(WEIGHT_ROM_DIR) rtl/laymo_command_pkg.sv $(GEMM_RTL) $(WEIGHT_ROM_DIR)/laymo_weight_rom_image.sv rtl/laymo_accelerator.sv rtl/laymo_riscv_custom.sv rtl/laymo_riscv_custom_rom.sv
+
 test-array:
-	$(VERILATOR) --binary --timing --Wall --top-module tb_systolic_array --Mdir build/array128 -o tb_systolic_array rtl/mac.sv rtl/systolic_array.sv rtl/dv/tb_systolic_array.sv
+	$(VERILATOR) --binary --timing --Wall -j 4 --top-module tb_systolic_array --Mdir build/array128 -o tb_systolic_array rtl/mac.sv rtl/systolic_array.sv rtl/dv/tb_systolic_array.sv
 	./build/array128/tb_systolic_array
 
 test-array-small:
