@@ -6,7 +6,8 @@
 module laymo_riscv_custom_rom #(
     parameter int MAX_M = 256,
     parameter int MAX_P = 256,
-    parameter int MAX_K = `LAYMO_ROM_MAX_K
+    parameter int MAX_K = `LAYMO_ROM_MAX_K,
+    parameter bit A_VECTOR_READ_ENABLE = 0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -25,7 +26,10 @@ module laymo_riscv_custom_rom #(
     output logic [63:0] mem_req_addr,
     output logic [63:0] mem_req_wdata,
     input  logic        mem_rsp_valid,
-    input  logic [31:0] mem_rsp_rdata
+    input  logic [(A_VECTOR_READ_ENABLE ? `LAYMO_ROM_BANKS : 1)*32-1:0] mem_rsp_rdata,
+    output logic [31:0] mem_req_read_words,
+    output logic [31:0] mem_req_read_stride_bytes,
+    output logic [31:0] mem_req_write_words
 );
     laymo_riscv_custom #(
         .N(`LAYMO_ROM_BANKS),
@@ -34,6 +38,7 @@ module laymo_riscv_custom_rom #(
         .WEIGHT_ROM_ONLY(1'b1),
         .WEIGHT_ROM_GENERATED(1'b1),
         .WEIGHT_ROM_DEPTH(`LAYMO_ROM_DEPTH),
-        .WEIGHT_ROM_PREFIX(`LAYMO_ROM_PREFIX)
+        .WEIGHT_ROM_PREFIX(`LAYMO_ROM_PREFIX),
+        .A_VECTOR_READ_ENABLE(A_VECTOR_READ_ENABLE)
     ) accelerator (.*);
 endmodule

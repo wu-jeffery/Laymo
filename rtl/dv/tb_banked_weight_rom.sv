@@ -7,6 +7,7 @@ module tb_banked_weight_rom;
     logic [4:0] rs1_index, rs2_index;
     logic mem_req_valid, mem_req_ready, mem_req_write;
     logic [63:0] mem_req_addr, mem_req_wdata;
+    logic [31:0] mem_req_read_words, mem_req_read_stride_bytes, mem_req_write_words;
     logic mem_rsp_valid;
     logic [31:0] mem_rsp_rdata;
     logic signed [63:0] memory [128];
@@ -25,6 +26,10 @@ module tb_banked_weight_rom;
         end else begin
             mem_rsp_valid <= 1'b0;
             if (mem_req_valid && mem_req_ready) begin
+                if (mem_req_read_words != (mem_req_write ? 0 : 1) ||
+                    mem_req_read_stride_bytes != 0 ||
+                    mem_req_write_words != (mem_req_write ? 1 : 0))
+                    $fatal(1, "unexpected scalar memory request metadata");
                 if (mem_req_addr[2:0] != 0 || mem_req_addr / 8 >= 128)
                     $fatal(1, "bad external memory address");
                 if (mem_req_write)

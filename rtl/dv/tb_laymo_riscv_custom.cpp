@@ -18,6 +18,7 @@ public:
         uint64_t nanoseconds = 0;
     };
 
+    static constexpr unsigned lanes = 4;
     Vlaymo_riscv_custom dut;
     std::array<uint64_t, 512> memory{};
     std::array<Stat, 20> stats{};
@@ -27,27 +28,35 @@ public:
         dut.clk = 0;
         dut.mem_req_ready = (cycles % 4 != 1);
         dut.mem_rsp_valid = response_valid_;
-        dut.mem_rsp_rdata = response_data_;
+        for (unsigned lane = 0; lane < lanes; ++lane)
+            dut.mem_rsp_rdata[lane] = response_data_[lane];
         dut.eval();
 
         const bool request = dut.mem_req_valid && dut.mem_req_ready;
         const bool write = dut.mem_req_write;
         const uint64_t address = dut.mem_req_addr;
-        const uint64_t data = dut.mem_req_wdata;
+        const auto write_data = dut.mem_req_wdata;
+        const unsigned words = write ? dut.mem_req_write_words : dut.mem_req_read_words;
+        const unsigned stride = write ? 8 : dut.mem_req_read_stride_bytes;
 
         dut.clk = 1;
         dut.eval();
 
         response_valid_ = false;
         if (request) {
-            if ((address & 7) != 0 || address / 8 >= memory.size())
-                throw std::runtime_error("invalid external-memory address");
-            if (write) {
-                memory[address / 8] = data;
-            } else {
-                response_data_ = static_cast<uint32_t>(memory[address / 8]);
-                response_valid_ = true;  // Returned on the following cycle.
+            if (words == 0 || words > lanes)
+                throw std::runtime_error("invalid external-memory vector length");
+            for (unsigned lane = 0; lane < words; ++lane) {
+                const uint64_t slot = address + uint64_t(lane) * stride;
+                if ((slot & 7) != 0 || slot / 8 >= memory.size())
+                    throw std::runtime_error("invalid external-memory address");
+                if (write)
+                    memory[slot / 8] = uint64_t(write_data[2*lane]) |
+                                       (uint64_t(write_data[2*lane+1]) << 32);
+                else
+                    response_data_[lane] = static_cast<uint32_t>(memory[slot / 8]);
             }
+            response_valid_ = !write;
         }
         ++cycles;
     }
@@ -59,7 +68,7 @@ public:
         dut.rs1_value = 0;
         dut.rs2_value = 0;
         response_valid_ = false;
-        response_data_ = 0;
+        response_data_.fill(0);
         for (int i = 0; i < 3; ++i) tick();
         dut.rst_n = 1;
     }
@@ -119,7 +128,7 @@ public:
 
 private:
     bool response_valid_ = false;
-    uint32_t response_data_ = 0;
+    std::array<uint32_t, lanes> response_data_{};
 };
 
 static int32_t make_a(int row, int k) {

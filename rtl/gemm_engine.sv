@@ -12,7 +12,8 @@ module gemm_engine #(
     parameter bit WEIGHT_ROM_ONLY = 0,
     parameter bit WEIGHT_ROM_GENERATED = 0,
     parameter int WEIGHT_ROM_DEPTH = 1,
-    parameter string WEIGHT_ROM_PREFIX = "build/weight-banks/bank"
+    parameter string WEIGHT_ROM_PREFIX = "build/weight-banks/bank",
+    parameter bit C_VECTOR_WRITE_ENABLE = 0
 ) (
     input  logic               clk,
     input  logic               rst_n,
@@ -55,7 +56,7 @@ module gemm_engine #(
     input  logic signed [31:0] host_b_vec_data [N],
     input  logic [31:0]        host_c_row,
     input  logic [31:0]        host_c_col,
-    output logic signed [63:0] host_c_data
+    output logic signed [(C_VECTOR_WRITE_ENABLE ? N : 1)*64-1:0] host_c_data
 );
     logic array_clear, array_snapshot, snapshot_drain, tile_start;
     logic [31:0] tile_m0, tile_p0, tile_rows, tile_cols, k_len;
@@ -113,7 +114,8 @@ module gemm_engine #(
     );
 
     gemm_scratchpad #(.N(N), .MAX_M(MAX_M), .MAX_P(MAX_P), .MAX_K(MAX_K),
-                      .B_ENABLE(!WEIGHT_ROM_ONLY))
+                      .B_ENABLE(!WEIGHT_ROM_ONLY),
+                      .C_VECTOR_WRITE_ENABLE(C_VECTOR_WRITE_ENABLE))
     scratchpad (
         .clk, .rst_n,
         .host_a_we(host_a_we && !busy), .host_a_row, .host_a_k, .host_a_data,

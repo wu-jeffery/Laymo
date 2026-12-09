@@ -86,14 +86,55 @@ and external destination before storing if needed.
   result is a signed 64-bit Q16.16 value written to an 8-byte slot. To decode
   either value, divide its signed raw integer by 65536. Each MAC shifts its
   signed 64-bit product right by 16 before accumulation, rounding negative
-  fractional products down. The current transfer engine issues
-  one memory request per element; one `LOAD` instruction still covers the
-  whole specified matrix.
+  fractional products down. By default, the transfer engine issues one
+  memory request per element. One `LOAD` instruction covers the whole matrix.
   For example, `1.5` is raw `0x00018000`, `-0.5` is raw `0xffff8000`,
   and their product is raw `-49152`, representing `-0.75`.
 - Invalid encodings, out-of-range scratchpad regions, and misaligned external
   addresses or strides report `inst_error`. The C helpers return `void`, so
   the CPU integration must turn that signal into a visible fault or status.
+
+### Banked `LOAD_A` memory interface
+
+Set `A_VECTOR_READ_ENABLE=1` on the accelerator or either RV32 wrapper to
+gather up to `N` A elements per read. Each group starts at an A scratchpad
+row aligned to `N` and reads the same column from consecutive source rows.
+An unaligned destination prefix is copied one element at a time, and the
+last group reads only the remaining rows. The instruction and row-major
+external layout are the same in both modes.
+
+- On `mem_req_valid && mem_req_ready`, a read requests
+  `mem_req_read_words` slots. Lane `i` reads the low 32 bits of the 8-byte
+  slot at `mem_req_addr + i * mem_req_read_stride_bytes`. The stride is
+  zero for single-word requests. Both metadata outputs are zero for writes.
+- Return all requested lane values together with `mem_rsp_valid`. Lane
+  `i` occupies `mem_rsp_rdata[32*i +: 32]`. The response bus is `32*N`
+  bits in vector mode and 32 bits by default. Return exactly one response
+  per accepted request, in request order. A response for a previously
+  accepted request must be presented independently of new request handshakes.
+- The accelerator and generic RV32 top expose `A_MAX_OUTSTANDING`, a positive
+  credit limit that defaults to four. When a response frees a credit, another
+  request can use it on the same edge. The port can accept one request and
+  write one response per cycle. At `N=128`, a full response writes all 128
+  A banks in parallel, for 512 bytes of Q16.16 payload per cycle.
+- A controller with parallel access to the requested addresses can fill
+  several A banks per response. With bank-interleaved row-major memory,
+  check the row stride for bank conflicts. `LOAD_B` uses single-element reads.
+
+### Banked `STORE_C` memory interface
+
+Set `C_VECTOR_WRITE_ENABLE=1` on the accelerator or generic RV32 top to enable
+vector writes to host memory. A vector reads one aligned segment of C's row
+from the scratchpad banks. An unaligned prefix uses scalar writes, and the
+final segment writes only its active lanes.
+
+- On `mem_req_valid && mem_req_ready` with `mem_req_write` high, commit
+  `mem_req_write_words` contiguous 64-bit slots. Lane `i` contains
+  `mem_req_wdata[64*i +: 64]` and goes to `mem_req_addr + 8*i`.
+- The data bus is `64*N` bits in vector mode and 64 bits by default.
+  At `N=128`, a full vector delivers 1,024 bytes in one accepted cycle.
+  The accelerator can send consecutive vectors as long as the controller
+  holds `mem_req_ready` high. No write response is required.
 
 `MAX_M`, `MAX_P`, and `MAX_K` determine the physical scratchpad storage at RTL
 build time. Software may use any dimensions within that built capacity, but

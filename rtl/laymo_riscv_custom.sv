@@ -11,7 +11,10 @@ module laymo_riscv_custom #(
     parameter bit WEIGHT_ROM_ONLY = 0,
     parameter bit WEIGHT_ROM_GENERATED = 0,
     parameter int WEIGHT_ROM_DEPTH = 1,
-    parameter string WEIGHT_ROM_PREFIX = "build/weight-banks/bank"
+    parameter string WEIGHT_ROM_PREFIX = "build/weight-banks/bank",
+    parameter bit A_VECTOR_READ_ENABLE = 0,
+    parameter int A_MAX_OUTSTANDING = 4,
+    parameter bit C_VECTOR_WRITE_ENABLE = 0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -28,9 +31,12 @@ module laymo_riscv_custom #(
     input  logic        mem_req_ready,
     output logic        mem_req_write,
     output logic [63:0] mem_req_addr,
-    output logic [63:0] mem_req_wdata,
+    output logic [(C_VECTOR_WRITE_ENABLE ? N : 1)*64-1:0] mem_req_wdata,
     input  logic        mem_rsp_valid,
-    input  logic [31:0] mem_rsp_rdata
+    input  logic [(A_VECTOR_READ_ENABLE ? N : 1)*32-1:0] mem_rsp_rdata,
+    output logic [31:0] mem_req_read_words,
+    output logic [31:0] mem_req_read_stride_bytes,
+    output logic [31:0] mem_req_write_words
 );
     import laymo_command_pkg::*;
     localparam logic [6:0] CUSTOM_0 = 7'h0b;
@@ -96,7 +102,10 @@ module laymo_riscv_custom #(
                         .WEIGHT_ROM_ONLY(WEIGHT_ROM_ONLY),
                         .WEIGHT_ROM_GENERATED(WEIGHT_ROM_GENERATED),
                         .WEIGHT_ROM_DEPTH(WEIGHT_ROM_DEPTH),
-                        .WEIGHT_ROM_PREFIX(WEIGHT_ROM_PREFIX)) accelerator (
+                        .WEIGHT_ROM_PREFIX(WEIGHT_ROM_PREFIX),
+                        .A_VECTOR_READ_ENABLE(A_VECTOR_READ_ENABLE),
+                        .A_MAX_OUTSTANDING(A_MAX_OUTSTANDING),
+                        .C_VECTOR_WRITE_ENABLE(C_VECTOR_WRITE_ENABLE)) accelerator (
         .clk, .rst_n,
         .cmd_valid(command_valid), .cmd_ready(command_ready),
         .cmd_opcode(command_opcode),
@@ -110,7 +119,8 @@ module laymo_riscv_custom #(
         .cmd_busy(command_busy), .cmd_done(command_done),
         .cmd_error(command_error),
         .mem_req_valid, .mem_req_ready, .mem_req_write,
-        .mem_req_addr, .mem_req_wdata, .mem_rsp_valid, .mem_rsp_rdata
+        .mem_req_addr, .mem_req_wdata, .mem_rsp_valid, .mem_rsp_rdata,
+        .mem_req_read_words, .mem_req_read_stride_bytes, .mem_req_write_words
     );
 
     always_ff @(posedge clk) begin

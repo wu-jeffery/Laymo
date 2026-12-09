@@ -10,7 +10,8 @@ module gemm_scratchpad #(
     parameter int MAX_M = 256,
     parameter int MAX_P = 256,
     parameter int MAX_K = 256,
-    parameter bit B_ENABLE = 1
+    parameter bit B_ENABLE = 1,
+    parameter bit C_VECTOR_WRITE_ENABLE = 0
 ) (
     input  logic               clk,
     input  logic               rst_n,
@@ -34,7 +35,7 @@ module gemm_scratchpad #(
     input  logic signed [31:0] host_b_vec_data [N],
     input  logic [31:0]        host_c_row,
     input  logic [31:0]        host_c_col,
-    output logic signed [63:0] host_c_data,
+    output logic signed [(C_VECTOR_WRITE_ENABLE ? N : 1)*64-1:0] host_c_data,
     input  logic               read_req,
     input  logic               read_b_from_scratchpad,
     input  logic [31:0]        read_m0,
@@ -116,7 +117,14 @@ module gemm_scratchpad #(
     wire [C_BITS-1:0] c_address = C_BITS'(write_c_row * P_BLOCKS + 32'(write_c_col) / N);
 
     wire signed [63:0] host_c_bank_data [N];
-    assign host_c_data = host_c_bank_data[32'(host_c_col_idx) % N];
+    // Lane zero also supports scalar reads at any column. Aligned vector
+    // reads share the address across banks, with lane i supplied by bank i.
+    assign host_c_data[63:0] = host_c_bank_data[32'(host_c_col_idx) % N];
+    if (C_VECTOR_WRITE_ENABLE) begin : c_vector_read
+        for (genvar lane = 1; lane < N; lane++) begin : lanes
+            assign host_c_data[lane*64 +: 64] = host_c_bank_data[lane];
+        end
+    end
 
     always_ff @(posedge clk)
         read_rsp_valid <= rst_n && read_req;
